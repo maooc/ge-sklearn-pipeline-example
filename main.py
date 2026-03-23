@@ -6,8 +6,9 @@ import numpy as np
 from joblib import load
 
 from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, KBinsDiscretizer, FunctionTransformer
+from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestRegressor
-from sklearn.pipeline import Pipeline, make_pipeline, FeatureUnion
+from sklearn.pipeline import Pipeline
 from sklearn.model_selection import train_test_split
 from sklearn.model_selection import GridSearchCV
 
@@ -15,7 +16,7 @@ import great_expectations as ge
 from datetime import datetime
 
 from lib.constants import *
-from lib.transformers import ftransformer_cut, ColumnSelector
+from lib.transformers import ftransformer_cut
 
 if __name__ == "__main__":
 
@@ -58,59 +59,39 @@ if __name__ == "__main__":
     # Now proceed to transform the data before modeling it using the concept of
     # a scikit-learn pipeline which chains together "transformers"
 
-    # Create dummy variables transformer across species and color
+    # Create transformers - ColumnTransformer will handle fitting automatically
     ohe = OneHotEncoder(categories=[SPECIES, COLOR], drop='first', sparse=False)
-    ohe_cols = raw_dat.loc[:, ['species', 'color']]
-    ohe.fit(ohe_cols)
-
-    # Create ordinal variable transformer for beak_ratio
     oe = OrdinalEncoder(categories=[BEAK_RATIO])
-    oe_cols = raw_dat.loc[:, ['beak_ratio']]
-    oe.fit(oe_cols)
-
-    # Create a transformer to bin claw_length across [0, 0.2, 0.4, 0.6, 0.8, 1]
     ft = FunctionTransformer(ftransformer_cut,
                              kw_args={'bins': np.linspace(0, 1, 5)})
 
+    # Handle wing_density transformer differently based on scenario
     if passed_scenario == 'different-transformer':
-        # Load an unexpected transformer that bins wing_density into 4 quantiles
-        kbd = load('./scenarios/kbd.joblib')
+        # Load an unexpected pre-fitted transformer that bins wing_density into 4 quantiles
+        # Wrap in FunctionTransformer to prevent re-fitting
+        pre_fitted_kbd = load('./scenarios/kbd.joblib')
+        kbd = FunctionTransformer(lambda X: pre_fitted_kbd.transform(X), validate=True)
     else:
         # Create a transformer to bin wing_density into 2 quantiles
         kbd = KBinsDiscretizer(n_bins=2, encode='ordinal', strategy='quantile')
-        kbd_cols = raw_dat.loc[:, ['wing_density']]
-        kbd.fit(kbd_cols)
 
-    # String together the created transformers into a sklearn "pipeline"
-    preprocess_pipeline = make_pipeline(
-        FeatureUnion(transformer_list=[
-            ("ohe", make_pipeline(
-                ColumnSelector(columns=['species', 'color']),
-                ohe
-            )),
-            ("oe", make_pipeline(
-                ColumnSelector(columns=['beak_ratio']),
-                oe
-            )),
-            ("ft", make_pipeline(
-                ColumnSelector(columns=['claw_length']),
-                ft
-            )),
-            ("kbd", make_pipeline(
-                ColumnSelector(columns=['wing_density']),
-                kbd
-            )),
-            ("label", make_pipeline(
-                ColumnSelector(columns=['weight'])
-            ))
-        ])
+    # ColumnTransformer creates a flat, intuitive mapping of transformers to columns
+    # No manual column selection or separate fit calls needed - it's all handled automatically
+    preprocess_pipeline = ColumnTransformer(
+        transformers=[
+            ("ohe", ohe, ['species', 'color']),
+            ("oe", oe, ['beak_ratio']),
+            ("ft", ft, ['claw_length']),
+            ("kbd", kbd, ['wing_density']),
+            ("label", 'passthrough', ['weight'])
+        ]
     )
 
-    # Apply the pipeline to the raw data
+    # ColumnTransformer handles fit and transform in a single call
     # NOTE: The transformers are fitted based on the data loaded here when
     # main.py is run, but could be pickled and loaded so that they are
     # consistent across runs and batches.
-    modeling_dat = preprocess_pipeline.transform(raw_dat)
+    modeling_dat = preprocess_pipeline.fit_transform(raw_dat)
 
     # Convert the numpy ndarray to a dataframe to write out as CSV and
     # check the expectations
